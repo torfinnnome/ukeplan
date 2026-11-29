@@ -884,6 +884,7 @@
           this.selectedDayIndex = day;
           this.loadMembers();
           this.loadItems();
+          this.setupEvents();
         },
 
         t(key) {
@@ -992,6 +993,15 @@
           } catch (e) {
             console.error("Failed to load items:", e);
           }
+        },
+
+        setupEvents() {
+          // Live updates: server-sent events push a refresh whenever data changes
+          // (added from another browser/phone/the Frame itself). EventSource
+          // reconnects automatically after network drops or TV sleep.
+          const es = new EventSource(`${BASE}/api/events`);
+          es.addEventListener('items', () => this.loadItems());
+          es.addEventListener('members', () => this.loadMembers());
         },
 
         itemOnDate(item, dateStr) {

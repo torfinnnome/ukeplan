@@ -3,7 +3,7 @@ import logging
 from typing import List, Optional
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from sqlmodel import Session, select, SQLModel
 from ukeplan.db import get_session
 from ukeplan.models import PlanItem, IngestLog, PlanItemBase, FamilyMember, FamilyMemberBase, Document, DocumentUpdate, SchoolSchedule
@@ -12,6 +12,7 @@ from ukeplan.extractor import extract_text_and_images_from_bytes, is_document_fi
 from ukeplan.storage import store_document, document_path, remove_stored_file, mime_for
 from ukeplan.ai import parse_plan_text_with_llm, resolve_item_date, infer_person_from_items, parse_command_with_llm, next_weekday_date, format_timeout_error
 from ukeplan.ical import generate_ical_feed
+from ukeplan import events
 
 logger = logging.getLogger("ukeplan.api")
 api_router = APIRouter(prefix="/api")
@@ -34,6 +35,7 @@ def create_member(
     session.add(member)
     session.commit()
     session.refresh(member)
+    events.publish("members")
     return member
 
 
@@ -62,6 +64,8 @@ def update_member(
 
     session.commit()
     session.refresh(member)
+    events.publish("members")
+    events.publish("items")
     return member
 
 
@@ -75,6 +79,8 @@ def delete_member(
         raise HTTPException(status_code=404, detail="Member not found")
     session.delete(member)
     session.commit()
+    events.publish("members")
+    events.publish("items")
     return {"status": "deleted", "id": member_id}
 
 
@@ -119,6 +125,7 @@ def create_item(
     session.add(item)
     session.commit()
     session.refresh(item)
+    events.publish("items")
     return item
 
 
@@ -138,6 +145,7 @@ def update_item(
     session.add(item)
     session.commit()
     session.refresh(item)
+    events.publish("items")
     return item
 
 
@@ -151,6 +159,7 @@ def delete_item(
         raise HTTPException(status_code=404, detail="Item not found")
     session.delete(item)
     session.commit()
+    events.publish("items")
 
 
 def _iso_week_bounds(year: int, week: int) -> tuple[datetime.date, datetime.date]:
@@ -176,6 +185,7 @@ def delete_all_items(
     for item in items:
         session.delete(item)
     session.commit()
+    events.publish("items")
     return {"status": "deleted", "count": len(items)}
 
 
@@ -192,6 +202,7 @@ def toggle_item_completed(
     session.add(item)
     session.commit()
     session.refresh(item)
+    events.publish("items")
     return item
 
 
@@ -212,6 +223,7 @@ def move_item(item_id: int, move_in: MoveIn, session: Session = Depends(get_sess
     session.add(item)
     session.commit()
     session.refresh(item)
+    events.publish("items")
     return item
 
 
@@ -286,6 +298,7 @@ async def run_command(cmd: CommandIn, session: Session = Depends(get_session)):
     session.commit()
     for item in saved_items:
         session.refresh(item)
+    events.publish("items")
 
     logger.info(f"Command '{cmd.text}' -> {len(saved_items)} item(s). Summary: '{result.summary}'")
     return {
@@ -405,6 +418,8 @@ async def ingest_document(
         log_entry.extracted_items_count = len(saved_items)
         session.add(log_entry)
         session.commit()
+        events.publish("items")
+        events.publish("documents")
         logger.info(f"--- [INGEST COMPLETE] Saved {len(saved_items)} items for '{filename}'. Summary: '{extracted_plan.summary}' ---")
         return {
             "status": "success",
@@ -473,8 +488,8 @@ def update_document(document_id: int, doc_in: DocumentUpdate, session: Session =
     session.add(doc)
     session.commit()
     session.refresh(doc)
+    events.publish("documents")
     return doc
-
 
 @api_router.delete("/documents/{document_id}")
 def delete_document(document_id: int, session: Session = Depends(get_session)):
@@ -484,6 +499,7 @@ def delete_document(document_id: int, session: Session = Depends(get_session)):
     remove_stored_file(doc.stored_name)
     session.delete(doc)
     session.commit()
+    events.publish("documents")
     return {"status": "deleted", "id": document_id}
 
 
@@ -527,6 +543,7 @@ async def upsert_schedule(
         session.add(existing)
         session.commit()
         session.refresh(existing)
+        events.publish("schedules")
         return existing
 
     schedule = SchoolSchedule(
@@ -540,6 +557,7 @@ async def upsert_schedule(
     session.add(schedule)
     session.commit()
     session.refresh(schedule)
+    events.publish("schedules")
     return schedule
 
 
@@ -575,6 +593,7 @@ def delete_schedule(schedule_id: int, session: Session = Depends(get_session)):
     remove_stored_file(schedule.stored_name)
     session.delete(schedule)
     session.commit()
+    events.publish("schedules")
     return {"status": "deleted", "id": schedule_id}
 
 
@@ -600,3 +619,24 @@ def get_icalendar(
     cal_name = f"Ukeplan ({person})" if person else "Ukeplan Familie"
     ical_bytes = generate_ical_feed(items, cal_name=cal_name)
     return Response(content=ical_bytes, media_type="text/calendar")
+
+
+@api_router.get("/events")
+async def sse_events():
+    """Server-Sent Events stream: one named event per data mutation."""
+
+    async def stream():
+        async for kind in events.subscribe():
+            if kind is None:
+                yield ": heartbeat\n\n"
+            else:
+                yield f"event: {kind}\ndata: {kind}\n\n"
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )

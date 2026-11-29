@@ -163,6 +163,8 @@
 
         init() {
           this.loadSchedules();
+          const es = new EventSource(`${BASE}/api/events`);
+          es.addEventListener('schedules', () => this.loadSchedules());
         },
 
         t(key) {

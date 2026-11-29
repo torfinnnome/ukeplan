@@ -5,6 +5,7 @@ from fastapi.responses import HTMLResponse, Response
 from fastapi.templating import Jinja2Templates
 from ukeplan.config import settings
 from ukeplan.db import init_db, engine, purge_stale_items
+from ukeplan import events
 from ukeplan.models import FamilyMember
 from sqlmodel import Session, select
 from ukeplan.api import api_router
@@ -34,6 +35,8 @@ async def _purge_stale_items_loop():
             removed = await asyncio.to_thread(purge_stale_items)
             if removed:
                 logger.info(f"Auto-purge: removed {removed} stale record(s) older than {settings.item_retention_weeks} weeks (calendar items + uploaded documents)")
+                events.publish("items")
+                events.publish("documents")
         except Exception:
             logger.exception("Item auto-purge failed; will retry next interval")
         await asyncio.sleep(settings.item_purge_interval_seconds)

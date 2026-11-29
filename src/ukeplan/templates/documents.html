@@ -165,6 +165,8 @@
 
         init() {
           this.loadDocuments();
+          const es = new EventSource(`${BASE}/api/events`);
+          es.addEventListener('documents', () => this.loadDocuments());
         },
 
         t(key) {

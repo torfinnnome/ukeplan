@@ -12,6 +12,7 @@ from ukeplan.models import PlanItem, IngestLog, FamilyMember, Document
 from ukeplan.extractor import extract_text_and_images_from_bytes, is_document_filename
 from ukeplan.ai import parse_plan_text_with_llm, resolve_item_date, infer_person_from_items, format_timeout_error
 from ukeplan.storage import store_document, mime_for
+from ukeplan import events
 import datetime
 
 logger = logging.getLogger("ukeplan.email_poller")
@@ -113,6 +114,7 @@ async def process_email_message(raw_bytes: bytes):
                     log_entry.extracted_items_count = count
                     session.add(log_entry)
                     session.commit()
+                    events.publish("items")
                 except httpx.TimeoutException as e:
                     detail = format_timeout_error(e)
                     logger.error(f"AI-tidsavbrudd for e-postvedlegg {filename}: {detail}")
@@ -161,6 +163,7 @@ async def process_email_message(raw_bytes: bytes):
                 log_entry.extracted_items_count = count
                 session.add(log_entry)
                 session.commit()
+                events.publish("items")
             except Exception as e:
                 logger.error(f"Feil ved AI-tolking av e-postinnhold: {e}")
                 log_entry.status = "failed"
